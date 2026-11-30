@@ -42,6 +42,7 @@ func (h *Handler) GetProducts(w http.ResponseWriter, r *http.Request) {
 	if page == 0 {
 		page = 1
 	}
+
 	if limit == 0 {
 		limit = 20
 	}
@@ -141,37 +142,35 @@ func (h *Handler) GetProductDetail(w http.ResponseWriter, r *http.Request) {
 	w.Write(productJson)
 }
 
-// InvalidateProductCache, bir ürünün Redis cache'indeki tüm varyasyonlarını (farklı diller için olanlar dahil) temizler.
-func (h *Handler) InvalidateProductCache(ctx context.Context, slug string) error {
+// InvalidateProductCacheBySlug, bir ürünün Redis cache'indeki tüm dil varyasyonlarını temizler.
+func InvalidateProductCacheBySlug(ctx context.Context, rdb *redis.Client, slug string) error {
 	var cursor uint64
 	pattern := "product:" + slug + ":*"
 
 	for {
-		// Redis'i bloke etmemek için KEYS yerine Scan komutunu kullanıyorum.
-		// Bu pattern'e uyan tüm anahtarları (örn: product:iphone-15:en, product:iphone-15:tr) parça parça getirir.
-
-		keys, nextCursor, err := h.RDB.Scan(ctx, cursor, pattern, 100).Result()
+		keys, nextCursor, err := rdb.Scan(ctx, cursor, pattern, 100).Result()
 		if err != nil {
 			return err
 		}
 
-		// Eğer pattern'e uyan cache (anahtarlar) bulunursa, bunları temizliyorum.
-
 		if len(keys) > 0 {
-			if err := h.RDB.Del(ctx, keys...).Err(); err != nil {
+			if err := rdb.Del(ctx, keys...).Err(); err != nil {
 				return err
 			}
 		}
 
 		cursor = nextCursor
-		// Cursor 0 olduysa tüm cache (anahtarlar) taranmış demektir. Dögüden çıkıyorum
-
 		if nextCursor == 0 {
 			break
 		}
 	}
-	log.Printf("Ürün için önbellek geçersiz kılındı/Cache invalidated for product %s", slug)
+	log.Printf("product_cache_invalidated slug=%s", slug)
 	return nil
+}
+
+// InvalidateProductCache, bir ürünün Redis cache'indeki tüm varyasyonlarını (farklı diller için olanlar dahil) temizler.
+func (h *Handler) InvalidateProductCache(ctx context.Context, slug string) error {
+	return InvalidateProductCacheBySlug(ctx, h.RDB, slug)
 }
 
 // UpdateProduct, Admin'in ürünü güncellemesini sağlar ve cache'i temizler.

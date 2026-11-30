@@ -24,7 +24,7 @@ func SetupRoutes(db *pgxpool.Pool, rdb *redis.Client) *http.ServeMux {
 	// Gelen HTTP isteklerinin URL yolarına bakarak fonksiyonlara yönlendirir.
 	mux := http.NewServeMux()
 	authHandler := auth.NewHandler(db, rdb)
-	ordersHandler := orders.NewHandler(db)
+	ordersHandler := orders.NewHandler(db, rdb)
 	productHandler := products.NewHandler(db, rdb)
 	categoryHandler := categories.NewHandler(db)
 	cartHandler := cart.NewHandler(db)
@@ -54,6 +54,7 @@ func SetupRoutes(db *pgxpool.Pool, rdb *redis.Client) *http.ServeMux {
 	mux.Handle("DELETE /api/cart/items/{id}", authHandler.RequireAuth(http.HandlerFunc(cartHandler.DeleteItem)))
 
 	// Sipariş Rotaları (Resource Ownership korumalı)
+	mux.Handle("POST /api/orders", authHandler.RequireAuth(http.HandlerFunc(ordersHandler.Checkout)))
 	mux.Handle("GET /api/orders/{id}", authHandler.RequireAuth(http.HandlerFunc(ordersHandler.GetOrder)))
 
 	// Admin Rotaları

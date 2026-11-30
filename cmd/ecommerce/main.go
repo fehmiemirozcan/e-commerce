@@ -161,6 +161,30 @@ func main() {
 
 				log.Printf("Şifre sıfırlama e-postası gönderildi: %s\n", payload.Email)
 			}
+
+			if payload.Type == "send_bank_transfer_instructions" {
+				subject := "Banka Havalesi Talimatı / Bank Transfer Instructions"
+				body := fmt.Sprintf(
+					"Sipariş / Order: %d\nTutar / Amount: %d.%02d %s\nBanka / Bank: %s\nHesap sahibi / Account holder: %s\nIBAN: %s\nReferans / Reference: %s\n",
+					payload.OrderID,
+					payload.Amount/100,
+					payload.Amount%100,
+					payload.Currency,
+					payload.BankName,
+					payload.AccountHolder,
+					payload.IBAN,
+					payload.ReferenceCode,
+				)
+
+				sender := mail.NewMailSender("mailpit", "1025", "", "", "noreply@ecommerce.com")
+				sendErr := sender.SendEmail(payload.Email, subject, body)
+				if sendErr != nil {
+					log.Printf("email_job_failed type=send_bank_transfer_instructions err=%v", sendErr)
+					continue
+				}
+
+				log.Printf("bank_transfer_instructions_sent order_id=%d", payload.OrderID)
+			}
 		}
 
 	case "create-admin":

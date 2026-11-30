@@ -3,22 +3,28 @@ package orders
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Racemir/e-commerce/internal/auth"
+	"github.com/Racemir/e-commerce/internal/cart"
+	"github.com/Racemir/e-commerce/internal/products"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 // Handler, orders paketinin HTTP işleyicilerini ve bağımlılıklarını taşır.
 type Handler struct {
-	DB *pgxpool.Pool
+	DB  *pgxpool.Pool
+	RDB *redis.Client
 }
 
 // NewHandler, orders.Handler oluşturup geri döndürür.
-func NewHandler(db *pgxpool.Pool) *Handler {
-	return &Handler{DB: db}
+func NewHandler(db *pgxpool.Pool, rdb *redis.Client) *Handler {
+	return &Handler{DB: db, RDB: rdb}
 }
 
 // GetOrder, oturum açmış kullanıcının belirli bir siparişini döndürür.
@@ -70,4 +76,67 @@ func (h *Handler) GetOrder(w http.ResponseWriter, r *http.Request) {
 	// --- 4. Başarılı: Siparişi JSON olarak döndür ---
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(order)
+}
+
+// Checkout, giriş yapmış kullanıcının sepetinden sipariş ve banka havalesi ödemesi oluşturur.
+// Fiyat ve stok veritabanından okunur. Başarılı checkout sonrası havale talimatı e-postası kuyruğa alınır.
+func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
+	userRaw := r.Context().Value(auth.UserFromContext)
+	currentUser, ok := userRaw.(*auth.User)
+	if !ok || currentUser == nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	locale := r.URL.Query().Get("locale")
+	if locale == "" {
+		locale = "en"
+	}
+
+	cartID, cartErr := cart.GetOrCreateCart(r.Context(), h.DB, currentUser.ID)
+	if cartErr != nil {
+		http.Error(w, "Failed to load cart", http.StatusInternalServerError)
+		return
+	}
+
+	response, slugs, checkoutErr := ExecuteCheckoutTransaction(r.Context(), h.DB, currentUser.ID, cartID, locale)
+	if checkoutErr != nil {
+		msg := checkoutErr.Error()
+		switch {
+		case strings.Contains(msg, "cart is empty"):
+			http.Error(w, "Cart is empty", http.StatusUnprocessableEntity)
+		case strings.Contains(msg, "insufficient stock"), strings.Contains(msg, "not available"):
+			http.Error(w, msg, http.StatusConflict)
+		default:
+			log.Printf("order_checkout_failed user_id=%d err=%v", currentUser.ID, checkoutErr)
+			http.Error(w, "Checkout failed", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	for _, slug := range slugs {
+		if cacheErr := products.InvalidateProductCacheBySlug(r.Context(), h.RDB, slug); cacheErr != nil {
+			log.Printf("product_cache_invalidation_failed slug=%s err=%v", slug, cacheErr)
+		}
+	}
+
+	queueErr := auth.QueueBankTransferInstructions(r.Context(), h.RDB, auth.BankTransferEmail{
+		Email:         currentUser.Email,
+		OrderID:       response.OrderID,
+		Amount:        response.TotalAmount,
+		Currency:      response.Currency,
+		BankName:      response.Payment.BankName,
+		AccountHolder: response.Payment.AccountHolder,
+		IBAN:          response.Payment.IBAN,
+		ReferenceCode: response.Payment.ReferenceCode,
+	})
+	if queueErr != nil {
+		log.Printf("email_job_failed type=send_bank_transfer_instructions order_id=%d err=%v", response.OrderID, queueErr)
+	}
+
+	log.Printf("order_created order_id=%d user_id=%d total_amount=%d currency=%s", response.OrderID, currentUser.ID, response.TotalAmount, response.Currency)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(response)
 }
